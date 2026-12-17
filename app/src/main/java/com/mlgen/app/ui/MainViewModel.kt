@@ -270,7 +270,7 @@ class MainViewModel(
                     heroes.isNotEmpty() -> "${heroes.size} hero siap dipatch via ${mode.fullLabel}."
                     else -> emptyMsg
                 },
-                statusIsError = heroes.isEmpty()
+                statusIsError = scan.error != null || heroes.isEmpty()
             )
         }
     }
