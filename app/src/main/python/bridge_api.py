@@ -21,8 +21,11 @@ FALLBACK_CANONICAL = {
     "qiuyuan": "Bruno", "bruno": "Bruno",
     "cowboy": "Clint", "clint": "Clint",
     "angel": "Rafaela", "rafaela": "Rafaela",
+    "cici": "Cici",
     "dori": "Dori",
+    "ixia": "Ixia",
     "lukas": "Lukas",
+    "wuzetian": "Wu Zetian",
 }
 
 FALLBACK_SUBFORM = {
@@ -34,12 +37,17 @@ FALLBACK_SUBFORM = {
     "ashura": "Martis",
     "birdnext": "Kaja",
     "dabird": "Kaja",
+    "bird": "Kaja",
     "thamus": "Thamuz",
     "lanebote": "Harith",
     "guinevere_afterimage": "Guinevere",
     "dragon": "Ling",
     "baolishaonv": "Lylia",
     "baozhafashi_afterimage": "Lylia",
+    "baozhafashi": "Lylia",
+    "beilanita": "Benedetta",
+    "blackdragon": "Yu Zhong",
+    "evilgirl": "Alice",
 }
 
 FALLBACK_NON_HERO = {
@@ -47,10 +55,77 @@ FALLBACK_NON_HERO = {
     "redbuff", "bluebuff", "dummy", "monster", "boss", "crab", "eye",
     "base", "fountain", "nexus", "spawn", "npc", "pet", "test", "demo",
     "gm", "tutorial", "trap", "ward", "robot", "goblin", "wolf", "bear",
-    "spirit", "lithowanderer", "car_guard", "guard",
+    "spirit", "lithowanderer", "car_guard", "guard", "warrior", "werewolf",
+    "alchemist", "assassin", "birdman", "couplemage", "desertwarrior",
+    "digger", "entropy", "feiden", "feilun", "fireman", "hirara",
+    "huatufashi", "hulu", "idun", "jimmy", "jubi", "kamila", "kongfu",
+    "kuba", "kyanzittha", "lanbote", "moshushi", "munaiyi", "munaiyiball",
+    "newfiremagic", "walundina", "windmagic", "ying", "zeo", "zhaoyun",
+    "chargingshooter", "chloe", "cirrus", "cirrus_control", "cirrus_cloud",
+    "bbsheshou", "diyasi", "fashutanke",
 }
 
 _DB_CACHE = None
+
+
+def _extract_dict_entries(node, src_lines):
+  out = {}
+  if isinstance(node, ast.Dict):
+    for k_node, v_node in zip(node.keys, node.values):
+      if k_node is None or v_node is None:
+        continue
+      try:
+        k = ast.literal_eval(k_node)
+        v = ast.literal_eval(v_node)
+        if isinstance(k, str) and isinstance(v, str):
+          out[k.lower()] = v.strip()
+      except Exception:
+        pass
+  if not out and hasattr(node, "lineno") and hasattr(node, "end_lineno"):
+    block = "\n".join(src_lines[node.lineno - 1 : node.end_lineno])
+    for m in re.finditer(r"""["']([a-z0-9_]+)["']\s*:\s*["']([^"'\r\n]+)["']""", block, re.I):
+      out[m.group(1).lower()] = m.group(2).strip()
+  return out
+
+
+def _extract_skin_entries(node, src_lines):
+  out = {}
+  if isinstance(node, ast.Dict):
+    for k_node, v_node in zip(node.keys, node.values):
+      if k_node is None or v_node is None:
+        continue
+      try:
+        k = ast.literal_eval(k_node)
+        v = ast.literal_eval(v_node)
+        if isinstance(k, tuple) and len(k) == 2 and isinstance(v, str):
+          out[(str(k[0]).lower(), str(k[1]).lower())] = v.strip()
+      except Exception:
+        pass
+  if not out and hasattr(node, "lineno") and hasattr(node, "end_lineno"):
+    block = "\n".join(src_lines[node.lineno - 1 : node.end_lineno])
+    for m in re.finditer(
+        r"""\(\s*["']([a-z0-9_]+)["']\s*,\s*["'](skin\d+)["']\s*\)\s*:\s*["']([^"'\r\n]+)["']""",
+        block,
+        re.I,
+    ):
+      out[(m.group(1).lower(), m.group(2).lower())] = m.group(3).strip()
+  return out
+
+
+def _extract_set_entries(node, src_lines):
+  out = set()
+  try:
+    val = ast.literal_eval(node)
+    if isinstance(val, (set, frozenset, tuple, list)):
+      out.update(str(x).lower() for x in val)
+      return out
+  except Exception:
+    pass
+  if hasattr(node, "lineno") and hasattr(node, "end_lineno"):
+    block = "\n".join(src_lines[node.lineno - 1 : node.end_lineno])
+    for m in re.finditer(r"""["']([a-z0-9_]+)["']""", block, re.I):
+      out.add(m.group(1).lower())
+  return out
 
 
 def _load_cli_databases():
@@ -66,33 +141,20 @@ def _load_cli_databases():
   if CLI_ENGINE_FILE.exists():
     try:
       src = CLI_ENGINE_FILE.read_text(encoding="utf-8", errors="replace")
+      src_lines = src.splitlines()
       tree = ast.parse(src)
       for node in tree.body:
         if not isinstance(node, ast.Assign):
           continue
         names = [t.id for t in node.targets if isinstance(t, ast.Name)]
-        if "CANONICAL_HERO_MAP" in names and isinstance(node.value, ast.Dict):
-          parsed = ast.literal_eval(node.value)
-          if isinstance(parsed, dict):
-            for k, v in parsed.items():
-              if isinstance(k, str) and isinstance(v, str):
-                canonical[k.lower()] = v.strip()
-        elif "SUBFORM_TO_HERO" in names and isinstance(node.value, ast.Dict):
-          parsed = ast.literal_eval(node.value)
-          if isinstance(parsed, dict):
-            for k, v in parsed.items():
-              if isinstance(k, str) and isinstance(v, str):
-                subform[k.lower()] = v.strip()
-        elif "NON_HERO_CODES" in names and isinstance(node.value, (ast.Set, ast.Tuple, ast.List)):
-          parsed = ast.literal_eval(node.value)
-          if isinstance(parsed, (set, tuple, list)):
-            non_hero.update(str(x).lower() for x in parsed)
-        elif "SKIN_NAMES" in names and isinstance(node.value, ast.Dict):
-          parsed = ast.literal_eval(node.value)
-          if isinstance(parsed, dict):
-            for k, v in parsed.items():
-              if isinstance(k, tuple) and len(k) == 2 and isinstance(v, str):
-                skin_names[(str(k[0]).lower(), str(k[1]).lower())] = v.strip()
+        if "CANONICAL_HERO_MAP" in names:
+          canonical.update(_extract_dict_entries(node.value, src_lines))
+        elif "SUBFORM_TO_HERO" in names:
+          subform.update(_extract_dict_entries(node.value, src_lines))
+        elif "NON_HERO_CODES" in names:
+          non_hero.update(_extract_set_entries(node.value, src_lines))
+        elif "SKIN_NAMES" in names:
+          skin_names.update(_extract_skin_entries(node.value, src_lines))
     except Exception:
       pass
 
@@ -105,7 +167,7 @@ def _is_non_hero_code(c, subform, non_hero):
     return True
   if c.startswith("classic"):
     return True
-  if any(tok in c for tok in ("afterimage", "bianshen", "weapon", "cloak", "puppet", "clone", "turret", "minion", "creep")):
+  if any(tok in c for tok in ("afterimage", "bianshen", "weapon", "cloak", "puppet", "clone", "turret", "minion", "creep", "dapaotai", "xiaopaotai")):
     return True
   if c.endswith(("next", "_shou", "_control", "_sub")):
     return True
@@ -153,14 +215,12 @@ def parse_hero_list(file_list_json):
 
   merged = {}
   for c, slots in raw_skins.items():
-    if c in subform or c in non_hero:
+    if c in subform or c in non_hero or _is_non_hero_code(c, subform, non_hero):
       continue
-    if c not in canonical and _is_non_hero_code(c, subform, non_hero):
-      continue
-    if c not in canonical and c not in base_codes:
+    if c not in canonical:
       continue
 
-    disp = canonical.get(c) or c.replace("_", " ").title()
+    disp = canonical[c]
     key = disp.lower()
     if key not in merged:
       merged[key] = {
