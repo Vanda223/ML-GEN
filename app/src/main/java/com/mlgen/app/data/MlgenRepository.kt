@@ -102,7 +102,10 @@ class MlgenRepository(
                 deleteRecursively()
                 mkdirs()
             }
-            val zipFileName = "${hero.displayName}_${skinSlot}.zip"
+
+            val shouldCreateZip = !directInstall || mode == AccessMode.MANUAL
+            val safeHeroName = hero.displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val zipFileName = "${safeHeroName}_${skinSlot}.zip"
             val tempZip = File(workDir, zipFileName).apply { delete() }
 
             val srcRoot = bridge.resolveSourceRoot(mode)
@@ -126,12 +129,44 @@ class MlgenRepository(
                 stageOut.absolutePath,
                 hero.code,
                 skinSlot,
-                tempZip.absolutePath
+                if (shouldCreateZip) tempZip.absolutePath else ""
             ).toString()
 
             val res = JSONObject(resStr)
             if (!res.optBoolean("ok", false)) {
                 return@withContext BuildOutcome(false, res.optString("error", "Patch gagal dijalankan."))
+            }
+
+            if (directInstall && mode != AccessMode.MANUAL) {
+                val patchedFiles = stageOut.walkTopDown().filter { it.isFile }.toList()
+                val backupRoot = bridge.backupDirFor(mode)
+                var installedCount = 0
+                for (pf in patchedFiles) {
+                    val rel = pf.relativeTo(stageOut).invariantSeparatorsPath
+                    val target = "$srcRoot/$rel"
+                    val backupTarget = "$backupRoot/$rel"
+                    if (bridge.exists(mode, target) && !bridge.exists(mode, backupTarget)) {
+                        bridge.copyFile(mode, target, backupTarget)
+                    }
+                    if (bridge.installToAssets(mode, pf.absolutePath, target)) {
+                        installedCount++
+                    }
+                }
+                stageAssets.deleteRecursively()
+                stageOut.deleteRecursively()
+                tempZip.delete()
+
+                if (installedCount == 0) {
+                    return@withContext BuildOutcome(
+                        false,
+                        "Tidak ada file yang berhasil ditulis ke folder assets MLBB."
+                    )
+                }
+                return@withContext BuildOutcome(
+                    true,
+                    "Terpasang $installedCount file langsung ke assets MLBB via ${mode.shortLabel}. Tutup paksa lalu buka ulang MLBB.",
+                    null
+                )
             }
 
             val finalZipTarget = "${bridge.downloadDirFor(mode)}/$zipFileName"
@@ -142,40 +177,16 @@ class MlgenRepository(
             } else {
                 bridge.copyFile(mode, tempZip.absolutePath, finalZipTarget)
             }
-
             val displayZipPath = if (zipSaved) {
                 "/sdcard/Download/$zipFileName"
             } else {
                 File(appContext.getExternalFilesDir(null), zipFileName).absolutePath
             }
 
-            var installedCount = 0
-            if (directInstall && mode != AccessMode.MANUAL) {
-                val patchedFiles = stageOut.walkTopDown().filter { it.isFile }.toList()
-                val backupRoot = bridge.backupDirFor(mode)
-                for (pf in patchedFiles) {
-                    val rel = pf.relativeTo(stageOut).invariantSeparatorsPath
-                    val target = "$srcRoot/$rel"
-                    val backupTarget = "$backupRoot/$rel"
-                    if (!bridge.exists(mode, backupTarget)) {
-                        bridge.copyFile(mode, target, backupTarget)
-                    }
-                    if (bridge.copyFile(mode, pf.absolutePath, target)) {
-                        installedCount++
-                    }
-                }
-            }
-
             stageAssets.deleteRecursively()
             stageOut.deleteRecursively()
             tempZip.delete()
-
-            val msg = if (directInstall && mode != AccessMode.MANUAL) {
-                "Terpasang $installedCount file via ${mode.shortLabel}. ZIP disimpan di $displayZipPath."
-            } else {
-                "ZIP selesai dibuat di $displayZipPath."
-            }
-            BuildOutcome(true, msg, displayZipPath)
+            BuildOutcome(true, "ZIP selesai dibuat di $displayZipPath.", displayZipPath)
         } catch (t: Throwable) {
             BuildOutcome(false, t.message ?: "Terjadi kesalahan saat memproses skin.")
         }
@@ -194,7 +205,7 @@ class MlgenRepository(
             val targetRoot = bridge.resolveSourceRoot(mode)
             var restored = 0
             for (rel in relFiles) {
-                if (bridge.copyFile(mode, "$backupRoot/$rel", "$targetRoot/$rel")) {
+                if (bridge.installToAssets(mode, "$backupRoot/$rel", "$targetRoot/$rel")) {
                     restored++
                 }
             }
@@ -212,25 +223,29 @@ class MlgenRepository(
         skinSlot: String
     ): List<String> {
         val out = mutableListOf<String>()
-        out += "Document/android/GameResAlternative.unity3d"
+        val graRel = "Document/android/GameResAlternative.unity3d"
+        if (bridge.exists(mode, "$srcRoot/$graRel")) {
+            out += graRel
+        }
 
+        val codeLow = heroCode.lowercase()
+        val slotLow = skinSlot.lowercase()
         val hFiles = bridge.listFiles(mode, "$srcRoot/Art/android/h")
-        val prefix = "hero_${heroCode.lowercase()}_"
+        val prefix = "hero_${codeLow}_"
+        val baseModelRe = Regex("^hero_${Regex.escape(codeLow)}_skin(?![0-9]).*\\.unity3d$", RegexOption.IGNORE_CASE)
+        val targetModelRe = Regex("^hero_${Regex.escape(codeLow)}_${Regex.escape(slotLow)}(?:[._]).*\\.unity3d$", RegexOption.IGNORE_CASE)
         hFiles.filter { fn ->
-            val low = fn.lowercase()
-            low.startsWith(prefix) && (
-                low.contains("_skin.") ||
-                    low.contains("_skin_") ||
-                    low.contains("_${skinSlot.lowercase()}")
-                )
+            fn.lowercase().startsWith(prefix) && (baseModelRe.matches(fn) || targetModelRe.matches(fn))
         }.forEach { out += "Art/android/h/$it" }
 
-        val firstChar = heroCode.firstOrNull()?.lowercaseChar() ?: 'a'
+        val firstChar = codeLow.firstOrNull() ?: 'a'
+        val targetFxRe = Regex("_${Regex.escape(slotLow)}(?:[._])", RegexOption.IGNORE_CASE)
+        val numberedSkinRe = Regex("_skin\\d+", RegexOption.IGNORE_CASE)
         for (sub in listOf("$firstChar", "zzp1_$firstChar", "zzp2_$firstChar")) {
             val fxFiles = bridge.listFiles(mode, "$srcRoot/Art/android/$sub")
             fxFiles.filter { fn ->
                 val low = fn.lowercase()
-                low.contains(heroCode.lowercase()) && (!low.contains("_skin") || low.contains("_${skinSlot.lowercase()}"))
+                low.contains(codeLow) && (!numberedSkinRe.containsMatchIn(low) || targetFxRe.containsMatchIn(low))
             }.forEach { out += "Art/android/$sub/$it" }
         }
         return out

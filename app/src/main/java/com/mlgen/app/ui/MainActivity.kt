@@ -653,24 +653,46 @@ private fun HeroDetailSection(
                         )
                         Spacer(Modifier.width(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                enabled = !isBuilding,
-                                onClick = { onBuildSkin(hero, slot, false) },
-                                shape = ControlShape,
-                                border = BorderStroke(1.dp, BorderSubtle),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) {
-                                Text(
-                                    text = "ZIP",
-                                    color = TextPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
+                            if (mode == AccessMode.SHIZUKU) {
+                                OutlinedButton(
+                                    enabled = !isBuilding,
+                                    onClick = { onBuildSkin(hero, slot, false) },
+                                    shape = ControlShape,
+                                    border = BorderStroke(1.dp, BorderSubtle),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text(
+                                        text = "ZIP",
+                                        color = TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
-                            if (mode != AccessMode.MANUAL) {
+                            if (mode == AccessMode.MANUAL) {
+                                Button(
+                                    enabled = !isBuilding,
+                                    onClick = { onBuildSkin(hero, slot, false) },
+                                    shape = ControlShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ActionPrimaryBg,
+                                        contentColor = ActionPrimaryFg
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text(
+                                        text = "ZIP",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            } else {
                                 Button(
                                     enabled = !isBuilding,
                                     onClick = { onBuildSkin(hero, slot, true) },
@@ -679,7 +701,7 @@ private fun HeroDetailSection(
                                         containerColor = ActionPrimaryBg,
                                         contentColor = ActionPrimaryFg
                                     ),
-                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
                                     modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     Text(

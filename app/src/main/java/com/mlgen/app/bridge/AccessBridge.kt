@@ -31,7 +31,8 @@ class AccessBridge(
     private val ioDispatcher: CoroutineDispatcher
 ) {
     companion object {
-        const val MLBB_ASSETS_ROOT = "/data/media/0/Android/data/com.mobile.legends/files/dragon2017/assets"
+        const val MLBB_PKG_ROOT = "/data/media/0/Android/data/com.mobile.legends"
+        const val MLBB_ASSETS_ROOT = "$MLBB_PKG_ROOT/files/dragon2017/assets"
         const val MLBB_ASSETS_STD = "/storage/emulated/0/Android/data/com.mobile.legends/files/dragon2017/assets"
         const val MANUAL_ASSETS = "/storage/emulated/0/Download/MLBB_Assets"
         const val DOWNLOAD_DIR_STD = "/storage/emulated/0/Download"
@@ -57,6 +58,12 @@ class AccessBridge(
             .replace("\"", "\\\"")
             .replace("$", "\\$")
             .replace("`", "\\`")
+
+    private fun detectMlbbOwner(): String {
+        val res = Shell.cmd("stat -c '%u:%g' \"${esc(MLBB_PKG_ROOT)}\" 2>/dev/null").exec()
+        val raw = res.out.firstOrNull()?.trim().orEmpty()
+        return if (raw.matches(Regex("^\\d+:\\d+$"))) raw else ""
+    }
 
     fun hasAllFilesAccess(): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -85,7 +92,7 @@ class AccessBridge(
         } else {
             RootCheckResult(
                 granted = false,
-                message = "Izin Root belum aktif untuk MLGen. Setujui pop-up Magisk atau aktifkan Superuser MLGen di KernelSU Manager, lalu ketuk Root lagi."
+                message = "Izin Root belum aktif untuk MLGen. Aktifkan Superuser MLGen di manager root lalu ketuk Root lagi."
             )
         }
     }
@@ -199,6 +206,29 @@ class AccessBridge(
             } catch (_: Exception) {
                 false
             }
+        }
+    }
+
+    // Tulis langsung ke folder assets MLBB sembari mempertahankan UID:GID, mode 0664, dan SELinux context
+    suspend fun installToAssets(mode: AccessMode, src: String, dst: String): Boolean = withContext(ioDispatcher) {
+        when (mode) {
+            AccessMode.ROOT -> {
+                val parent = File(dst).parent ?: return@withContext false
+                val owner = detectMlbbOwner()
+                val writeStep =
+                    "if [ -f \"${esc(dst)}\" ]; then cat \"${esc(src)}\" > \"${esc(dst)}\"; else cp -f \"${esc(src)}\" \"${esc(dst)}\"; fi"
+                val fixOwner = if (owner.isNotEmpty()) {
+                    "(chown $owner \"${esc(dst)}\" 2>/dev/null || true)"
+                } else {
+                    "true"
+                }
+                val fixMode = "(chmod 0664 \"${esc(dst)}\" 2>/dev/null || true)"
+                val fixCtx = "(restorecon \"${esc(dst)}\" 2>/dev/null || true)"
+                val cmd = "mkdir -p \"${esc(parent)}\" && $writeStep && $fixOwner && $fixMode && $fixCtx && [ -s \"${esc(dst)}\" ]"
+                Shell.cmd(cmd).exec().isSuccess
+            }
+            AccessMode.SHIZUKU -> ensureShizukuBound()?.copyFile(src, dst) ?: false
+            AccessMode.MANUAL -> false
         }
     }
 
