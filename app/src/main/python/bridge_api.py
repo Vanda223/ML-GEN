@@ -2,7 +2,6 @@ import json
 import re
 import zipfile
 from pathlib import Path
-import mlgen_engine as eng
 
 
 def parse_hero_list(file_list_json):
@@ -30,13 +29,14 @@ def parse_hero_list(file_list_json):
 
 def build_skin_pack(stage_assets_str, stage_out_str, hero_code, target_sk, zip_dst_str):
   try:
+    import mlgen_engine as eng
+
     assets_root = Path(stage_assets_str)
     pack_dir = Path(stage_out_str)
     pack_dir.mkdir(parents=True, exist_ok=True)
     used_cabs = set()
     patched = 0
 
-    # 1. Model 3D (h/)
     h_dir = assets_root / "Art/android/h"
     if h_dir.exists():
       base_cands = [
@@ -63,7 +63,6 @@ def build_skin_pack(stage_assets_str, stage_out_str, hero_code, target_sk, zip_d
           )
           patched += 1
 
-    # 2. Efek Skill (a..z + zzp1/zzp2)
     art_base = assets_root / "Art/android"
     if art_base.exists():
       for sub in sorted(art_base.iterdir()):
@@ -86,7 +85,6 @@ def build_skin_pack(stage_assets_str, stage_out_str, hero_code, target_sk, zip_d
             )
             patched += 1
 
-    # 3. Kemas ZIP siap ekstrak
     zp = Path(zip_dst_str)
     zp.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zp, "w", zipfile.ZIP_STORED) as zf:

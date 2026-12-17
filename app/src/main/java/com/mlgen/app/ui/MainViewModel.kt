@@ -245,7 +245,8 @@ class MainViewModel(
 
     private suspend fun scanWithMode(mode: AccessMode) {
         val storageOk = repository.hasAllFilesAccess()
-        val heroes = repository.scanHeroes(mode)
+        val scan = repository.scanHeroes(mode)
+        val heroes = scan.heroes
         val backups = if (mode != AccessMode.MANUAL) repository.countBackups(mode) else 0
         val emptyMsg = when (mode) {
             AccessMode.ROOT -> "Akses Root aktif, tetapi folder aset MLBB tidak ditemukan di penyimpanan."
@@ -264,10 +265,10 @@ class MainViewModel(
                 backupCount = backups,
                 heroes = heroes,
                 selectedHero = null,
-                statusText = if (heroes.isNotEmpty()) {
-                    "${heroes.size} hero siap dipatch via ${mode.fullLabel}."
-                } else {
-                    emptyMsg
+                statusText = when {
+                    scan.error != null -> scan.error
+                    heroes.isNotEmpty() -> "${heroes.size} hero siap dipatch via ${mode.fullLabel}."
+                    else -> emptyMsg
                 },
                 statusIsError = heroes.isEmpty()
             )

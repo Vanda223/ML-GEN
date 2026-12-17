@@ -13,8 +13,8 @@ android {
         applicationId = "com.mlgen.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -49,7 +49,7 @@ android {
 
 chaquopy {
     defaultConfig {
-        version = "3.11"
+        version = "3.12"
         pip {
             // --no-deps mencegah pip mencoba compile ekstensi desktop/C++ (fmod-toolkit, etcpak)
             options("--no-deps")

@@ -17,6 +17,11 @@ data class HeroEntry(
     val skins: List<String>
 )
 
+data class ScanOutcome(
+    val heroes: List<HeroEntry>,
+    val error: String? = null
+)
+
 data class BuildOutcome(
     val ok: Boolean,
     val message: String,
@@ -45,31 +50,40 @@ class MlgenRepository(
     fun hasAllFilesAccess(): Boolean = bridge.hasAllFilesAccess()
 
     suspend fun countBackups(mode: AccessMode): Int = withContext(ioDispatcher) {
-        bridge.listRelativeFiles(mode, bridge.backupDirFor(mode)).size
+        try {
+            bridge.listRelativeFiles(mode, bridge.backupDirFor(mode)).size
+        } catch (_: Throwable) {
+            0
+        }
     }
 
-    suspend fun scanHeroes(mode: AccessMode): List<HeroEntry> = withContext(ioDispatcher) {
-        val srcRoot = bridge.resolveSourceRoot(mode)
-        val hDir = "$srcRoot/Art/android/h"
-        val files = bridge.listFiles(mode, hDir)
-        if (files.isEmpty()) return@withContext emptyList()
+    suspend fun scanHeroes(mode: AccessMode): ScanOutcome = withContext(ioDispatcher) {
+        try {
+            val srcRoot = bridge.resolveSourceRoot(mode)
+            val hDir = "$srcRoot/Art/android/h"
+            val files = bridge.listFiles(mode, hDir)
+            if (files.isEmpty()) return@withContext ScanOutcome(emptyList())
 
-        val py = Python.getInstance().getModule("bridge_api")
-        val jsonStr = py.callAttr("parse_hero_list", JSONArray(files).toString()).toString()
-        val arr = JSONArray(jsonStr)
-        buildList(arr.length()) {
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                val skArr = o.getJSONArray("skins")
-                val skins = List(skArr.length()) { idx -> skArr.getString(idx) }
-                add(
-                    HeroEntry(
-                        code = o.getString("code"),
-                        displayName = o.getString("name"),
-                        skins = skins
+            val py = Python.getInstance().getModule("bridge_api")
+            val jsonStr = py.callAttr("parse_hero_list", JSONArray(files).toString()).toString()
+            val arr = JSONArray(jsonStr)
+            val list = buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val skArr = o.getJSONArray("skins")
+                    val skins = List(skArr.length()) { idx -> skArr.getString(idx) }
+                    add(
+                        HeroEntry(
+                            code = o.getString("code"),
+                            displayName = o.getString("name"),
+                            skins = skins
+                        )
                     )
-                )
+                }
             }
+            ScanOutcome(list)
+        } catch (t: Throwable) {
+            ScanOutcome(emptyList(), "Gagal memindai hero: ${t.message ?: t.javaClass.simpleName}")
         }
     }
 
@@ -162,8 +176,8 @@ class MlgenRepository(
                 "ZIP selesai dibuat di $displayZipPath."
             }
             BuildOutcome(true, msg, displayZipPath)
-        } catch (e: Exception) {
-            BuildOutcome(false, e.message ?: "Terjadi kesalahan saat memproses skin.")
+        } catch (t: Throwable) {
+            BuildOutcome(false, t.message ?: "Terjadi kesalahan saat memproses skin.")
         }
     }
 
@@ -171,20 +185,24 @@ class MlgenRepository(
         if (mode == AccessMode.MANUAL) {
             return@withContext BuildOutcome(false, "Restore langsung hanya tersedia di mode Root atau Shizuku.")
         }
-        val backupRoot = bridge.backupDirFor(mode)
-        val relFiles = bridge.listRelativeFiles(mode, backupRoot)
-        if (relFiles.isEmpty()) {
-            return@withContext BuildOutcome(false, "Tidak ada file cadangan untuk dipulihkan.")
-        }
-        val targetRoot = bridge.resolveSourceRoot(mode)
-        var restored = 0
-        for (rel in relFiles) {
-            if (bridge.copyFile(mode, "$backupRoot/$rel", "$targetRoot/$rel")) {
-                restored++
+        try {
+            val backupRoot = bridge.backupDirFor(mode)
+            val relFiles = bridge.listRelativeFiles(mode, backupRoot)
+            if (relFiles.isEmpty()) {
+                return@withContext BuildOutcome(false, "Tidak ada file cadangan untuk dipulihkan.")
             }
+            val targetRoot = bridge.resolveSourceRoot(mode)
+            var restored = 0
+            for (rel in relFiles) {
+                if (bridge.copyFile(mode, "$backupRoot/$rel", "$targetRoot/$rel")) {
+                    restored++
+                }
+            }
+            bridge.removeDirectory(mode, backupRoot)
+            BuildOutcome(true, "$restored file asli MLBB berhasil dipulihkan.")
+        } catch (t: Throwable) {
+            BuildOutcome(false, t.message ?: "Gagal memulihkan cadangan.")
         }
-        bridge.removeDirectory(mode, backupRoot)
-        BuildOutcome(true, "$restored file asli MLBB berhasil dipulihkan.")
     }
 
     private suspend fun collectNeededAssets(
