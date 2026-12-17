@@ -4,6 +4,7 @@ import android.content.Context
 import com.chaquo.python.Python
 import com.mlgen.app.bridge.AccessBridge
 import com.mlgen.app.bridge.AccessMode
+import com.mlgen.app.bridge.RootCheckResult
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -30,10 +31,26 @@ class MlgenRepository(
     private val workDir: File
         get() = File(appContext.cacheDir, "mlgen_stage").apply { mkdirs() }
 
-    suspend fun detectMode(): AccessMode = bridge.detectMode()
+    suspend fun detectBestMode(): AccessMode = bridge.detectBestMode()
+
+    suspend fun checkRoot(forceRefresh: Boolean): RootCheckResult =
+        bridge.checkRootAccess(forceRefresh = forceRefresh)
+
+    fun isShizukuAlive(): Boolean = bridge.isShizukuAlive()
+
+    fun isShizukuGranted(): Boolean = bridge.isShizukuGranted()
+
+    suspend fun bindShizuku(): Boolean = bridge.ensureShizukuBound() != null
+
+    fun hasAllFilesAccess(): Boolean = bridge.hasAllFilesAccess()
+
+    suspend fun countBackups(mode: AccessMode): Int = withContext(ioDispatcher) {
+        bridge.listRelativeFiles(mode, bridge.backupDirFor(mode)).size
+    }
 
     suspend fun scanHeroes(mode: AccessMode): List<HeroEntry> = withContext(ioDispatcher) {
-        val hDir = "${bridge.resolveSourceRoot(mode)}/Art/android/h"
+        val srcRoot = bridge.resolveSourceRoot(mode)
+        val hDir = "$srcRoot/Art/android/h"
         val files = bridge.listFiles(mode, hDir)
         if (files.isEmpty()) return@withContext emptyList()
 
@@ -71,12 +88,21 @@ class MlgenRepository(
                 deleteRecursively()
                 mkdirs()
             }
+            val zipFileName = "${hero.displayName}_${skinSlot}.zip"
+            val tempZip = File(workDir, zipFileName).apply { delete() }
 
-            // Pull on-demand khusus hero terpilih agar hemat storage pada mode Shizuku/Root
             val srcRoot = bridge.resolveSourceRoot(mode)
             val neededRelFiles = collectNeededAssets(mode, srcRoot, hero.code, skinSlot)
             for (rel in neededRelFiles) {
-                bridge.copyFile(mode, "$srcRoot/$rel", File(stageAssets, rel).absolutePath)
+                bridge.copyFile(
+                    mode = mode,
+                    src = "$srcRoot/$rel",
+                    dst = File(stageAssets, rel).absolutePath,
+                    readableByApp = true
+                )
+            }
+            if (mode == AccessMode.ROOT) {
+                bridge.makeTreeReadableForApp(stageAssets.absolutePath)
             }
 
             val py = Python.getInstance().getModule("bridge_api")
@@ -86,24 +112,39 @@ class MlgenRepository(
                 stageOut.absolutePath,
                 hero.code,
                 skinSlot,
-                "${AccessBridge.DOWNLOAD_DIR}/${hero.displayName}_${skinSlot}.zip"
+                tempZip.absolutePath
             ).toString()
 
             val res = JSONObject(resStr)
             if (!res.optBoolean("ok", false)) {
-                return@withContext BuildOutcome(false, res.optString("error", "Patch gagal"))
+                return@withContext BuildOutcome(false, res.optString("error", "Patch gagal dijalankan."))
+            }
+
+            val finalZipTarget = "${bridge.downloadDirFor(mode)}/$zipFileName"
+            val zipSaved = if (mode == AccessMode.MANUAL && !bridge.hasAllFilesAccess()) {
+                val fallback = File(appContext.getExternalFilesDir(null), zipFileName)
+                tempZip.copyTo(fallback, overwrite = true)
+                false
+            } else {
+                bridge.copyFile(mode, tempZip.absolutePath, finalZipTarget)
+            }
+
+            val displayZipPath = if (zipSaved) {
+                "/sdcard/Download/$zipFileName"
+            } else {
+                File(appContext.getExternalFilesDir(null), zipFileName).absolutePath
             }
 
             var installedCount = 0
             if (directInstall && mode != AccessMode.MANUAL) {
                 val patchedFiles = stageOut.walkTopDown().filter { it.isFile }.toList()
-                val backupDir = File(AccessBridge.DOWNLOAD_DIR, ".mlgen_orig_backup")
+                val backupRoot = bridge.backupDirFor(mode)
                 for (pf in patchedFiles) {
                     val rel = pf.relativeTo(stageOut).invariantSeparatorsPath
-                    val target = "${AccessBridge.MLBB_ASSETS}/$rel"
-                    val backupTarget = File(backupDir, rel)
-                    if (!backupTarget.exists()) {
-                        bridge.copyFile(mode, target, backupTarget.absolutePath)
+                    val target = "$srcRoot/$rel"
+                    val backupTarget = "$backupRoot/$rel"
+                    if (!bridge.exists(mode, backupTarget)) {
+                        bridge.copyFile(mode, target, backupTarget)
                     }
                     if (bridge.copyFile(mode, pf.absolutePath, target)) {
                         installedCount++
@@ -111,16 +152,39 @@ class MlgenRepository(
                 }
             }
 
-            val zipPath = res.optString("zip_path", "")
+            stageAssets.deleteRecursively()
+            stageOut.deleteRecursively()
+            tempZip.delete()
+
             val msg = if (directInstall && mode != AccessMode.MANUAL) {
-                "Terpasang $installedCount file via ${mode.label} + ZIP tersimpan"
+                "Terpasang $installedCount file via ${mode.shortLabel}. ZIP disimpan di $displayZipPath."
             } else {
-                "ZIP siap ekstrak tersimpan di $zipPath"
+                "ZIP selesai dibuat di $displayZipPath."
             }
-            BuildOutcome(true, msg, zipPath.ifBlank { null })
+            BuildOutcome(true, msg, displayZipPath)
         } catch (e: Exception) {
-            BuildOutcome(false, e.message ?: "Terjadi kesalahan saat build skin")
+            BuildOutcome(false, e.message ?: "Terjadi kesalahan saat memproses skin.")
         }
+    }
+
+    suspend fun restoreOriginalFiles(mode: AccessMode): BuildOutcome = withContext(ioDispatcher) {
+        if (mode == AccessMode.MANUAL) {
+            return@withContext BuildOutcome(false, "Restore langsung hanya tersedia di mode Root atau Shizuku.")
+        }
+        val backupRoot = bridge.backupDirFor(mode)
+        val relFiles = bridge.listRelativeFiles(mode, backupRoot)
+        if (relFiles.isEmpty()) {
+            return@withContext BuildOutcome(false, "Tidak ada file cadangan untuk dipulihkan.")
+        }
+        val targetRoot = bridge.resolveSourceRoot(mode)
+        var restored = 0
+        for (rel in relFiles) {
+            if (bridge.copyFile(mode, "$backupRoot/$rel", "$targetRoot/$rel")) {
+                restored++
+            }
+        }
+        bridge.removeDirectory(mode, backupRoot)
+        BuildOutcome(true, "$restored file asli MLBB berhasil dipulihkan.")
     }
 
     private suspend fun collectNeededAssets(
@@ -130,18 +194,19 @@ class MlgenRepository(
         skinSlot: String
     ): List<String> {
         val out = mutableListOf<String>()
-        // 1. Tabel GameResAlternative untuk peta efek & HIRC audio
         out += "Document/android/GameResAlternative.unity3d"
 
-        // 2. Model 3D default + target skin
         val hFiles = bridge.listFiles(mode, "$srcRoot/Art/android/h")
         val prefix = "hero_${heroCode.lowercase()}_"
         hFiles.filter { fn ->
             val low = fn.lowercase()
-            low.startsWith(prefix) && (low.contains("_skin.") || low.contains("_skin_") || low.contains("_${skinSlot.lowercase()}"))
+            low.startsWith(prefix) && (
+                low.contains("_skin.") ||
+                    low.contains("_skin_") ||
+                    low.contains("_${skinSlot.lowercase()}")
+                )
         }.forEach { out += "Art/android/h/$it" }
 
-        // 3. Efek skill di folder huruf awal hero + zzp1/zzp2
         val firstChar = heroCode.firstOrNull()?.lowercaseChar() ?: 'a'
         for (sub in listOf("$firstChar", "zzp1_$firstChar", "zzp2_$firstChar")) {
             val fxFiles = bridge.listFiles(mode, "$srcRoot/Art/android/$sub")

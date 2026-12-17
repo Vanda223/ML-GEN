@@ -19,10 +19,13 @@ data class MainUiState(
     val mode: AccessMode = AccessMode.MANUAL,
     val isScanning: Boolean = false,
     val isBuilding: Boolean = false,
+    val hasAllFilesAccess: Boolean = true,
+    val backupCount: Int = 0,
     val query: String = "",
     val heroes: List<HeroEntry> = emptyList(),
     val selectedHero: HeroEntry? = null,
-    val lastStatus: String = "Siap memindai aset MLBB"
+    val statusText: String = "Memeriksa akses Root dan Shizuku...",
+    val statusIsError: Boolean = false
 ) {
     val filteredHeroes: List<HeroEntry>
         get() = if (query.isBlank()) heroes else heroes.filter {
@@ -33,6 +36,8 @@ data class MainUiState(
 
 sealed interface MainUiEvent {
     data class ShowMessage(val text: String) : MainUiEvent
+    data object RequestShizukuPermission : MainUiEvent
+    data object RequestStoragePermission : MainUiEvent
 }
 
 class MainViewModel(
@@ -42,31 +47,137 @@ class MainViewModel(
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
-    private val _uiEvent = MutableSharedFlow<MainUiEvent>(replay = 0, extraBufferCapacity = 1)
+    private val _uiEvent = MutableSharedFlow<MainUiEvent>(replay = 0, extraBufferCapacity = 2)
     val uiEvent: SharedFlow<MainUiEvent> = _uiEvent.asSharedFlow()
 
     init {
-        refreshEnvironment()
+        autoDetectAndScan()
     }
 
-    fun refreshEnvironment() {
+    fun autoDetectAndScan() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isScanning = true, lastStatus = "Mendeteksi akses Root / Shizuku...") }
-            val mode = repository.detectMode()
-            val heroes = repository.scanHeroes(mode)
             _uiState.update {
                 it.copy(
-                    mode = mode,
-                    isScanning = false,
-                    heroes = heroes,
-                    lastStatus = if (heroes.isNotEmpty()) {
-                        "${heroes.size} hero terdeteksi via ${mode.label}"
-                    } else {
-                        "Aset belum terbaca via ${mode.label}. Aktifkan Root/Shizuku atau salin ke Download/MLBB_Assets."
-                    }
+                    isScanning = true,
+                    statusText = "Mendeteksi akses Root dan Shizuku...",
+                    statusIsError = false
                 )
             }
+            val detected = repository.detectBestMode()
+            scanWithMode(detected)
         }
+    }
+
+    fun selectMode(target: AccessMode) {
+        if (_uiState.value.isScanning || _uiState.value.isBuilding) return
+        viewModelScope.launch {
+            when (target) {
+                AccessMode.ROOT -> {
+                    _uiState.update {
+                        it.copy(
+                            isScanning = true,
+                            statusText = "Meminta akses Root (su)...",
+                            statusIsError = false
+                        )
+                    }
+                    val rootCheck = repository.checkRoot(forceRefresh = true)
+                    if (!rootCheck.granted) {
+                        _uiState.update {
+                            it.copy(
+                                isScanning = false,
+                                mode = AccessMode.ROOT,
+                                heroes = emptyList(),
+                                selectedHero = null,
+                                statusText = rootCheck.message,
+                                statusIsError = true
+                            )
+                        }
+                        _uiEvent.emit(MainUiEvent.ShowMessage(rootCheck.message))
+                        return@launch
+                    }
+                    scanWithMode(AccessMode.ROOT)
+                }
+
+                AccessMode.SHIZUKU -> {
+                    if (!repository.isShizukuAlive()) {
+                        val msg = "Layanan Shizuku belum aktif. Buka aplikasi Shizuku lalu jalankan terlebih dahulu."
+                        _uiState.update {
+                            it.copy(
+                                mode = AccessMode.SHIZUKU,
+                                heroes = emptyList(),
+                                selectedHero = null,
+                                statusText = msg,
+                                statusIsError = true
+                            )
+                        }
+                        _uiEvent.emit(MainUiEvent.ShowMessage(msg))
+                        return@launch
+                    }
+                    if (!repository.isShizukuGranted()) {
+                        _uiState.update {
+                            it.copy(
+                                mode = AccessMode.SHIZUKU,
+                                statusText = "Menunggu izin Shizuku...",
+                                statusIsError = false
+                            )
+                        }
+                        _uiEvent.emit(MainUiEvent.RequestShizukuPermission)
+                        return@launch
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isScanning = true,
+                            statusText = "Menghubungkan layanan Shizuku...",
+                            statusIsError = false
+                        )
+                    }
+                    if (!repository.bindShizuku()) {
+                        val msg = "Gagal terhubung ke layanan Shizuku. Coba restart Shizuku."
+                        _uiState.update {
+                            it.copy(
+                                isScanning = false,
+                                mode = AccessMode.SHIZUKU,
+                                statusText = msg,
+                                statusIsError = true
+                            )
+                        }
+                        return@launch
+                    }
+                    scanWithMode(AccessMode.SHIZUKU)
+                }
+
+                AccessMode.MANUAL -> {
+                    _uiState.update {
+                        it.copy(
+                            isScanning = true,
+                            statusText = "Memindai Download/MLBB_Assets...",
+                            statusIsError = false
+                        )
+                    }
+                    scanWithMode(AccessMode.MANUAL)
+                }
+            }
+        }
+    }
+
+    fun refreshCurrentMode() {
+        selectMode(_uiState.value.mode)
+    }
+
+    fun onShizukuPermissionResult(granted: Boolean) {
+        if (granted) {
+            selectMode(AccessMode.SHIZUKU)
+        } else {
+            val msg = "Izin Shizuku ditolak."
+            _uiState.update {
+                it.copy(statusText = msg, statusIsError = true)
+            }
+            _uiEvent.tryEmit(MainUiEvent.ShowMessage(msg))
+        }
+    }
+
+    fun requestStorageAccess() {
+        _uiEvent.tryEmit(MainUiEvent.RequestStoragePermission)
     }
 
     fun onQueryChange(value: String) {
@@ -81,16 +192,85 @@ class MainViewModel(
         if (_uiState.value.isBuilding) return
         viewModelScope.launch {
             _uiState.update {
-                it.copy(isBuilding = true, lastStatus = "Memproses ${hero.displayName} ($skinSlot)...")
+                it.copy(
+                    isBuilding = true,
+                    statusText = "Memproses ${hero.displayName} ($skinSlot)...",
+                    statusIsError = false
+                )
             }
+            val mode = _uiState.value.mode
             val result = repository.buildAndInstall(
-                mode = _uiState.value.mode,
+                mode = mode,
                 hero = hero,
                 skinSlot = skinSlot,
                 directInstall = directInstall
             )
-            _uiState.update { it.copy(isBuilding = false, lastStatus = result.message) }
+            val backups = if (mode != AccessMode.MANUAL) repository.countBackups(mode) else 0
+            _uiState.update {
+                it.copy(
+                    isBuilding = false,
+                    backupCount = backups,
+                    statusText = result.message,
+                    statusIsError = !result.ok
+                )
+            }
             _uiEvent.emit(MainUiEvent.ShowMessage(result.message))
+        }
+    }
+
+    fun onRestoreBackups() {
+        if (_uiState.value.isBuilding || _uiState.value.isScanning) return
+        viewModelScope.launch {
+            val mode = _uiState.value.mode
+            _uiState.update {
+                it.copy(
+                    isBuilding = true,
+                    statusText = "Memulihkan file asli MLBB...",
+                    statusIsError = false
+                )
+            }
+            val result = repository.restoreOriginalFiles(mode)
+            val backups = if (mode != AccessMode.MANUAL) repository.countBackups(mode) else 0
+            _uiState.update {
+                it.copy(
+                    isBuilding = false,
+                    backupCount = backups,
+                    statusText = result.message,
+                    statusIsError = !result.ok
+                )
+            }
+            _uiEvent.emit(MainUiEvent.ShowMessage(result.message))
+        }
+    }
+
+    private suspend fun scanWithMode(mode: AccessMode) {
+        val storageOk = repository.hasAllFilesAccess()
+        val heroes = repository.scanHeroes(mode)
+        val backups = if (mode != AccessMode.MANUAL) repository.countBackups(mode) else 0
+        val emptyMsg = when (mode) {
+            AccessMode.ROOT -> "Akses Root aktif, tetapi folder aset MLBB tidak ditemukan di penyimpanan."
+            AccessMode.SHIZUKU -> "Shizuku aktif, tetapi aset MLBB belum terbaca. Pastikan MLBB terpasang dan data sudah diunduh."
+            AccessMode.MANUAL -> if (!storageOk) {
+                "Izin akses semua file belum aktif. Berikan izin penyimpanan untuk membaca Download/MLBB_Assets."
+            } else {
+                "Folder Download/MLBB_Assets/Art/android/h masih kosong atau belum dibuat."
+            }
+        }
+        _uiState.update {
+            it.copy(
+                mode = mode,
+                isScanning = false,
+                hasAllFilesAccess = storageOk,
+                backupCount = backups,
+                heroes = heroes,
+                selectedHero = null,
+                statusText = if (heroes.isNotEmpty()) {
+                    "${heroes.size} hero siap dipatch via ${mode.fullLabel}."
+                } else {
+                    emptyMsg
+                },
+                statusIsError = heroes.isEmpty()
+            )
         }
     }
 
