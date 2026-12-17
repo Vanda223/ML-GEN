@@ -172,7 +172,7 @@ private fun MlgenScreen(
     onRequestStorage: () -> Unit,
     onQueryChange: (String) -> Unit,
     onSelectHero: (HeroEntry?) -> Unit,
-    onBuildSkin: (HeroEntry, String, Boolean) -> Unit,
+    onBuildSkin: (HeroEntry, com.mlgen.app.data.SkinOption, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Scaffold(
@@ -575,7 +575,7 @@ private fun HeroDetailSection(
     mode: AccessMode,
     isBuilding: Boolean,
     onBack: () -> Unit,
-    onBuildSkin: (HeroEntry, String, Boolean) -> Unit,
+    onBuildSkin: (HeroEntry, com.mlgen.app.data.SkinOption, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
@@ -627,7 +627,7 @@ private fun HeroDetailSection(
             contentPadding = PaddingValues(bottom = 16.dp),
             modifier = Modifier.weight(1f)
         ) {
-            items(hero.skins, key = { "${hero.code}_$it" }) { slot ->
+            items(hero.skins, key = { "${hero.code}_${it.slot}" }) { skinOpt ->
                 Surface(
                     shape = CardShape,
                     color = SurfaceCard,
@@ -641,22 +641,29 @@ private fun HeroDetailSection(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = slot.uppercase(),
-                            color = TextPrimary,
-                            fontSize = 14.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = skinOpt.title,
+                                color = TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = skinOpt.slot.uppercase(),
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1
+                            )
+                        }
                         Spacer(Modifier.width(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (mode == AccessMode.SHIZUKU) {
                                 OutlinedButton(
                                     enabled = !isBuilding,
-                                    onClick = { onBuildSkin(hero, slot, false) },
+                                    onClick = { onBuildSkin(hero, skinOpt, false) },
                                     shape = ControlShape,
                                     border = BorderStroke(1.dp, BorderSubtle),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
@@ -675,7 +682,7 @@ private fun HeroDetailSection(
                             if (mode == AccessMode.MANUAL) {
                                 Button(
                                     enabled = !isBuilding,
-                                    onClick = { onBuildSkin(hero, slot, false) },
+                                    onClick = { onBuildSkin(hero, skinOpt, false) },
                                     shape = ControlShape,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = ActionPrimaryBg,
@@ -695,7 +702,7 @@ private fun HeroDetailSection(
                             } else {
                                 Button(
                                     enabled = !isBuilding,
-                                    onClick = { onBuildSkin(hero, slot, true) },
+                                    onClick = { onBuildSkin(hero, skinOpt, true) },
                                     shape = ControlShape,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = ActionPrimaryBg,

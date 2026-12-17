@@ -11,10 +11,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
+data class SkinOption(
+    val slot: String,
+    val title: String
+)
+
 data class HeroEntry(
     val code: String,
     val displayName: String,
-    val skins: List<String>
+    val skins: List<SkinOption>
 )
 
 data class ScanOutcome(
@@ -71,7 +76,19 @@ class MlgenRepository(
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
                     val skArr = o.getJSONArray("skins")
-                    val skins = List(skArr.length()) { idx -> skArr.getString(idx) }
+                    val skins = buildList(skArr.length()) {
+                        for (idx in 0 until skArr.length()) {
+                            val item = skArr.get(idx)
+                            if (item is JSONObject) {
+                                val slot = item.optString("slot")
+                                val title = item.optString("title", slot.uppercase())
+                                if (slot.isNotBlank()) add(SkinOption(slot = slot, title = title))
+                            } else {
+                                val slot = item.toString()
+                                if (slot.isNotBlank()) add(SkinOption(slot = slot, title = slot.uppercase()))
+                            }
+                        }
+                    }
                     add(
                         HeroEntry(
                             code = o.getString("code"),
@@ -90,7 +107,7 @@ class MlgenRepository(
     suspend fun buildAndInstall(
         mode: AccessMode,
         hero: HeroEntry,
-        skinSlot: String,
+        skin: SkinOption,
         directInstall: Boolean
     ): BuildOutcome = withContext(ioDispatcher) {
         try {
@@ -105,11 +122,11 @@ class MlgenRepository(
 
             val shouldCreateZip = !directInstall || mode == AccessMode.MANUAL
             val safeHeroName = hero.displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            val zipFileName = "${safeHeroName}_${skinSlot}.zip"
+            val zipFileName = "${safeHeroName}_${skin.slot}.zip"
             val tempZip = File(workDir, zipFileName).apply { delete() }
 
             val srcRoot = bridge.resolveSourceRoot(mode)
-            val neededRelFiles = collectNeededAssets(mode, srcRoot, hero.code, skinSlot)
+            val neededRelFiles = collectNeededAssets(mode, srcRoot, hero.code, skin.slot)
             for (rel in neededRelFiles) {
                 bridge.copyFile(
                     mode = mode,
@@ -128,7 +145,7 @@ class MlgenRepository(
                 stageAssets.absolutePath,
                 stageOut.absolutePath,
                 hero.code,
-                skinSlot,
+                skin.slot,
                 if (shouldCreateZip) tempZip.absolutePath else ""
             ).toString()
 
@@ -152,6 +169,7 @@ class MlgenRepository(
                         installedCount++
                     }
                 }
+                val stopped = if (mode == AccessMode.ROOT) bridge.forceStopMlbb(mode) else false
                 stageAssets.deleteRecursively()
                 stageOut.deleteRecursively()
                 tempZip.delete()
@@ -162,9 +180,10 @@ class MlgenRepository(
                         "Tidak ada file yang berhasil ditulis ke folder assets MLBB."
                     )
                 }
+                val restartNote = if (stopped) "MLBB ditutup paksa agar aset termuat ulang." else "Buka ulang MLBB untuk melihat hasil."
                 return@withContext BuildOutcome(
                     true,
-                    "Terpasang $installedCount file langsung ke assets MLBB via ${mode.shortLabel}. Tutup paksa lalu buka ulang MLBB.",
+                    "Terpasang $installedCount file (${skin.title}) via ${mode.shortLabel}. $restartNote",
                     null
                 )
             }
@@ -210,6 +229,9 @@ class MlgenRepository(
                 }
             }
             bridge.removeDirectory(mode, backupRoot)
+            if (mode == AccessMode.ROOT) {
+                bridge.forceStopMlbb(mode)
+            }
             BuildOutcome(true, "$restored file asli MLBB berhasil dipulihkan.")
         } catch (t: Throwable) {
             BuildOutcome(false, t.message ?: "Gagal memulihkan cadangan.")
@@ -223,17 +245,12 @@ class MlgenRepository(
         skinSlot: String
     ): List<String> {
         val out = mutableListOf<String>()
-        val graRel = "Document/android/GameResAlternative.unity3d"
-        if (bridge.exists(mode, "$srcRoot/$graRel")) {
-            out += graRel
-        }
-
         val codeLow = heroCode.lowercase()
         val slotLow = skinSlot.lowercase()
         val hFiles = bridge.listFiles(mode, "$srcRoot/Art/android/h")
         val prefix = "hero_${codeLow}_"
-        val baseModelRe = Regex("^hero_${Regex.escape(codeLow)}_skin(?![0-9]).*\\.unity3d$", RegexOption.IGNORE_CASE)
-        val targetModelRe = Regex("^hero_${Regex.escape(codeLow)}_${Regex.escape(slotLow)}(?:[._]).*\\.unity3d$", RegexOption.IGNORE_CASE)
+        val baseModelRe = Regex("^hero_${Regex.escape(codeLow)}_(?:shou_)?skin(?![0-9]).*\\.unity3d$", RegexOption.IGNORE_CASE)
+        val targetModelRe = Regex("^hero_${Regex.escape(codeLow)}_(?:shou_)?${Regex.escape(slotLow)}(?:[._]).*\\.unity3d$", RegexOption.IGNORE_CASE)
         hFiles.filter { fn ->
             fn.lowercase().startsWith(prefix) && (baseModelRe.matches(fn) || targetModelRe.matches(fn))
         }.forEach { out += "Art/android/h/$it" }

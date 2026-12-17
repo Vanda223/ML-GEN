@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.mlgen.app.bridge.AccessMode
 import com.mlgen.app.data.HeroEntry
 import com.mlgen.app.data.MlgenRepository
+import com.mlgen.app.data.SkinOption
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -188,13 +189,13 @@ class MainViewModel(
         _uiState.update { it.copy(selectedHero = hero) }
     }
 
-    fun onBuildSkin(hero: HeroEntry, skinSlot: String, directInstall: Boolean) {
+    fun onBuildSkin(hero: HeroEntry, skin: SkinOption, directInstall: Boolean) {
         if (_uiState.value.isBuilding) return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isBuilding = true,
-                    statusText = "Memproses ${hero.displayName} ($skinSlot)...",
+                    statusText = "Memasang ${hero.displayName} - ${skin.title}...",
                     statusIsError = false
                 )
             }
@@ -202,7 +203,7 @@ class MainViewModel(
             val result = repository.buildAndInstall(
                 mode = mode,
                 hero = hero,
-                skinSlot = skinSlot,
+                skin = skin,
                 directInstall = directInstall
             )
             val backups = if (mode != AccessMode.MANUAL) repository.countBackups(mode) else 0

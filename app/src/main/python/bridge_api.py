@@ -1,123 +1,197 @@
+import ast
 import json
 import re
 import zipfile
 from pathlib import Path
 
-IGNORED_CODES = {
-    "npc", "creep", "minion", "monster", "boss", "lord", "turtle",
-    "tower", "turret", "base", "test", "dummy", "tutorial", "common",
-    "effect", "fx", "prop", "item", "pet", "commander",
-}
+CLI_ENGINE_FILE = Path("/sdcard/Download/ml_gen.py")
 
-COMMON_HERO_NAMES = {
-    "change": "Chang'e",
-    "chang_e": "Chang'e",
-    "xborg": "X.Borg",
-    "x_borg": "X.Borg",
-    "yisunshin": "Yi Sun-shin",
-    "lapulapu": "Lapu-Lapu",
-    "luoyi": "Luo Yi",
-    "yuzhong": "Yu Zhong",
-    "popol": "Popol and Kupa",
-    "popolandkupa": "Popol and Kupa",
-    "zhuxin": "Zhu Xin",
-    "guinever": "Guinevere",
-    "cyclop": "Cyclops",
-    "carmila": "Carmilla",
+FALLBACK_CANONICAL = {
+    "gongjianshou": "Miya", "miya": "Miya",
+    "fuwang": "Balmond", "berserk": "Balmond", "balmond": "Balmond",
+    "shikongjianhao": "Saber", "saber": "Saber",
+    "xixuegui": "Alice", "alice": "Alice",
+    "nana": "Nana",
+    "snow": "Tigreal", "tigreal": "Tigreal",
+    "alucard": "Alucard",
+    "pofa": "Karina", "karina": "Karina",
+    "newxiongmao": "Akai", "xiongmao": "Akai", "akai": "Akai",
+    "franco": "Franco",
+    "newchuanzhang": "Bane", "bane": "Bane",
+    "qiuyuan": "Bruno", "bruno": "Bruno",
+    "cowboy": "Clint", "clint": "Clint",
+    "angel": "Rafaela", "rafaela": "Rafaela",
     "dori": "Dori",
-    "hirara": "Hirara",
-    "marcel": "Marcel",
-    "sora": "Sora",
-    "obsidia": "Obsidia",
-    "zetian": "Zetian",
-    "kalea": "Kalea",
     "lukas": "Lukas",
-    "suyou": "Suyou",
 }
 
+FALLBACK_SUBFORM = {
+    "assassint": "Natalia",
+    "kagura_afterimage": "Kagura",
+    "nextxiaorenou": "Sun",
+    "haiyuan": "Yi Sun-shin",
+    "greckon": "Grock",
+    "ashura": "Martis",
+    "birdnext": "Kaja",
+    "dabird": "Kaja",
+    "thamus": "Thamuz",
+    "lanebote": "Harith",
+    "guinevere_afterimage": "Guinevere",
+    "dragon": "Ling",
+    "baolishaonv": "Lylia",
+    "baozhafashi_afterimage": "Lylia",
+}
 
-def _load_engine_hero_map():
-  mapping = dict(COMMON_HERO_NAMES)
-  try:
-    import mlgen_engine as eng
+FALLBACK_NON_HERO = {
+    "lord", "turtle", "tower", "crystal", "creep", "minion", "buff",
+    "redbuff", "bluebuff", "dummy", "monster", "boss", "crab", "eye",
+    "base", "fountain", "nexus", "spawn", "npc", "pet", "test", "demo",
+    "gm", "tutorial", "trap", "ward", "robot", "goblin", "wolf", "bear",
+    "spirit", "lithowanderer", "car_guard", "guard",
+}
 
-    for attr in dir(eng):
-      low = attr.lower()
-      if not any(k in low for k in ("hero", "codename", "alias", "name")):
-        continue
-      val = getattr(eng, attr, None)
-      if not isinstance(val, dict):
-        continue
-      for k, v in val.items():
-        if isinstance(k, str) and isinstance(v, str) and 1 < len(k) <= 32 and 1 < len(v) <= 48:
-          mapping[k.lower()] = v.strip()
-        elif isinstance(k, str) and isinstance(v, dict):
-          nm = v.get("name") or v.get("display_name") or v.get("hero_name")
-          if isinstance(nm, str) and nm.strip():
-            mapping[k.lower()] = nm.strip()
-  except Exception:
-    pass
-  return mapping
+_DB_CACHE = None
 
 
-def _format_hero_name(code, hero_map):
-  if code in hero_map:
-    return hero_map[code]
-  cleaned = re.sub(r"[_-]+", " ", code).strip()
-  return " ".join(w.capitalize() for w in cleaned.split())
+def _load_cli_databases():
+  global _DB_CACHE
+  if _DB_CACHE is not None:
+    return _DB_CACHE
+
+  canonical = dict(FALLBACK_CANONICAL)
+  subform = dict(FALLBACK_SUBFORM)
+  non_hero = set(FALLBACK_NON_HERO)
+  skin_names = {}
+
+  if CLI_ENGINE_FILE.exists():
+    try:
+      src = CLI_ENGINE_FILE.read_text(encoding="utf-8", errors="replace")
+      tree = ast.parse(src)
+      for node in tree.body:
+        if not isinstance(node, ast.Assign):
+          continue
+        names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+        if "CANONICAL_HERO_MAP" in names and isinstance(node.value, ast.Dict):
+          parsed = ast.literal_eval(node.value)
+          if isinstance(parsed, dict):
+            for k, v in parsed.items():
+              if isinstance(k, str) and isinstance(v, str):
+                canonical[k.lower()] = v.strip()
+        elif "SUBFORM_TO_HERO" in names and isinstance(node.value, ast.Dict):
+          parsed = ast.literal_eval(node.value)
+          if isinstance(parsed, dict):
+            for k, v in parsed.items():
+              if isinstance(k, str) and isinstance(v, str):
+                subform[k.lower()] = v.strip()
+        elif "NON_HERO_CODES" in names and isinstance(node.value, (ast.Set, ast.Tuple, ast.List)):
+          parsed = ast.literal_eval(node.value)
+          if isinstance(parsed, (set, tuple, list)):
+            non_hero.update(str(x).lower() for x in parsed)
+        elif "SKIN_NAMES" in names and isinstance(node.value, ast.Dict):
+          parsed = ast.literal_eval(node.value)
+          if isinstance(parsed, dict):
+            for k, v in parsed.items():
+              if isinstance(k, tuple) and len(k) == 2 and isinstance(v, str):
+                skin_names[(str(k[0]).lower(), str(k[1]).lower())] = v.strip()
+    except Exception:
+      pass
+
+  _DB_CACHE = (canonical, subform, non_hero, skin_names)
+  return _DB_CACHE
+
+
+def _is_non_hero_code(c, subform, non_hero):
+  if c in subform or c in non_hero:
+    return True
+  if c.startswith("classic"):
+    return True
+  if any(tok in c for tok in ("afterimage", "bianshen", "weapon", "cloak", "puppet", "clone", "turret", "minion", "creep")):
+    return True
+  if c.endswith(("next", "_shou", "_control", "_sub")):
+    return True
+  return False
+
+
+def _resolve_skin_title(code_low, disp_low, slot_low, skin_names):
+  m = re.search(r"(\d+)$", slot_low)
+  sk_num = int(m.group(1)) if m else 0
+  default_lbl = f"Skin {sk_num:02d}" if sk_num else slot_low.upper()
+
+  for key_code in (code_low, disp_low):
+    val = skin_names.get((key_code, slot_low))
+    if val:
+      return val
+    if sk_num > 0:
+      val_unpadded = skin_names.get((key_code, f"skin{sk_num}"))
+      if val_unpadded:
+        return val_unpadded
+  return default_lbl
 
 
 def parse_hero_list(file_list_json):
   files = json.loads(file_list_json)
-  hero_map = _load_engine_hero_map()
-  skin_pat = re.compile(r"^hero_([a-z0-9]+)_(skin\d+)(?:_[a-z0-9]+)*\.unity3d$", re.I)
-  base_pat = re.compile(r"^hero_([a-z0-9]+)_skin(?![0-9])(?:_[a-z0-9]+)*\.unity3d$", re.I)
+  canonical, subform, non_hero, skin_names = _load_cli_databases()
 
-  skins_by_code = {}
-  has_base = set()
+  skin_pat = re.compile(r"^hero_([a-z0-9_]+?)_(skin\d+)(?:_[a-z0-9_]+)?\.unity3d$", re.I)
+  base_pat = re.compile(r"^hero_([a-z0-9_]+?)_skin(?![0-9])(?:_[a-z0-9_]+)?\.unity3d$", re.I)
+
+  raw_skins = {}
+  base_codes = set()
 
   for fn in files:
     mb = base_pat.match(fn)
     if mb:
-      has_base.add(mb.group(1).lower())
+      base_codes.add(mb.group(1).lower())
       continue
     ms = skin_pat.match(fn)
     if ms:
-      code = ms.group(1).lower()
+      c = ms.group(1).lower()
       slot = ms.group(2).lower()
-      skins_by_code.setdefault(code, set()).add(slot)
+      m_num = re.search(r"(\d+)", slot)
+      if m_num and 1 <= int(m_num.group(1)) < 40:
+        raw_skins.setdefault(c, set()).add(slot)
+
+  merged = {}
+  for c, slots in raw_skins.items():
+    if c in subform or c in non_hero:
+      continue
+    if c not in canonical and _is_non_hero_code(c, subform, non_hero):
+      continue
+    if c not in canonical and c not in base_codes:
+      continue
+
+    disp = canonical.get(c) or c.replace("_", " ").title()
+    key = disp.lower()
+    if key not in merged:
+      merged[key] = {
+          "code": c,
+          "name": disp,
+          "slots": set(slots),
+      }
+    else:
+      merged[key]["slots"].update(slots)
 
   out = []
-  for code, slots in skins_by_code.items():
-    if code in IGNORED_CODES:
+  for entry in sorted(merged.values(), key=lambda x: x["name"].lower()):
+    if not entry["slots"]:
       continue
-    if code not in has_base and code not in hero_map:
-      continue
-    skins = sorted(slots, key=lambda s: int(re.sub(r"\D", "", s) or 0))
+    code_low = entry["code"]
+    disp_low = entry["name"].lower()
+    sorted_slots = sorted(entry["slots"], key=lambda s: int(re.sub(r"\D", "", s) or 0))
+    skins_payload = [
+        {
+            "slot": sl,
+            "title": _resolve_skin_title(code_low, disp_low, sl, skin_names),
+        }
+        for sl in sorted_slots
+    ]
     out.append({
-        "code": code,
-        "name": _format_hero_name(code, hero_map),
-        "skins": skins,
+        "code": code_low,
+        "name": entry["name"],
+        "skins": skins_payload,
     })
 
-  out.sort(key=lambda item: item["name"].lower())
   return json.dumps(out)
-
-
-def _try_load_gra_map(eng, assets_root):
-  gra_path = assets_root / "Document/android/GameResAlternative.unity3d"
-  if not gra_path.exists():
-    return {}
-  for fn_name in ("parse_gra", "load_gra", "read_gra", "build_gra_map", "get_gra_map"):
-    fn = getattr(eng, fn_name, None)
-    if callable(fn):
-      try:
-        res = fn(gra_path)
-        if isinstance(res, dict):
-          return res
-      except Exception:
-        pass
-  return {}
 
 
 def build_skin_pack(stage_assets_str, stage_out_str, hero_code, target_sk, zip_dst_str):
@@ -128,58 +202,43 @@ def build_skin_pack(stage_assets_str, stage_out_str, hero_code, target_sk, zip_d
     pack_dir = Path(stage_out_str)
     pack_dir.mkdir(parents=True, exist_ok=True)
     used_cabs = set()
-    gra_map = _try_load_gra_map(eng, assets_root)
     patched = 0
 
-    # 1. Patch SEMUA slot model 3D default yang benar-benar ada di Art/android/h/
     h_dir = assets_root / "Art/android/h"
     if h_dir.exists():
-      base_re = re.compile(rf"^hero_{re.escape(hero_code)}_skin(?![0-9])(.*)\.unity3d$", re.I)
-      fallback_srcs = [
+      base_cands = [
           h_dir / f"hero_{hero_code}_{target_sk}_add.unity3d",
           h_dir / f"hero_{hero_code}_{target_sk}.unity3d",
           h_dir / f"hero_{hero_code}_{target_sk}_high_add.unity3d",
       ]
-
-      base_files = sorted([p for p in h_dir.iterdir() if p.is_file() and base_re.match(p.name)])
-      if not base_files:
-        # Fallback jika file base default belum ditemukan di daftar
-        primary_src = next((c for c in fallback_srcs if c.exists()), None)
-        if primary_src:
+      slots = [
+          (f"hero_{hero_code}_skin.unity3d", base_cands),
+          (f"hero_{hero_code}_skin_high_add.unity3d", [h_dir / f"hero_{hero_code}_{target_sk}_high_add.unity3d"] + base_cands),
+          (f"hero_{hero_code}_skin_extlow_add.unity3d", [h_dir / f"hero_{hero_code}_{target_sk}_extlow_add.unity3d"] + base_cands),
+          (f"hero_{hero_code}_skin_shadow_high_add.unity3d", [h_dir / f"hero_{hero_code}_{target_sk}_shadow_high_add.unity3d"]),
+          (f"hero_{hero_code}_shou_skin.unity3d", [
+              h_dir / f"hero_{hero_code}_shou_{target_sk}_add.unity3d",
+              h_dir / f"hero_{hero_code}_shou_{target_sk}.unity3d",
+          ]),
+          (f"hero_{hero_code}_shou_skin_high_add.unity3d", [
+              h_dir / f"hero_{hero_code}_shou_{target_sk}_high_add.unity3d",
+              h_dir / f"hero_{hero_code}_shou_{target_sk}_add.unity3d",
+          ]),
+      ]
+      for def_name, cands in slots:
+        orig_f = h_dir / def_name
+        src_f = next((c for c in cands if c.exists()), None)
+        if src_f and orig_f.exists():
           eng.patch_bundle_to_default(
-              primary_src,
-              None,
-              pack_dir / "Art/android/h" / f"hero_{hero_code}_skin.unity3d",
+              src_f,
+              orig_f,
+              pack_dir / "Art/android/h" / def_name,
               target_sk,
-              gra_map,
+              {},
               used_cabs,
           )
           patched += 1
-      else:
-        for orig_f in base_files:
-          m = base_re.match(orig_f.name)
-          suf = m.group(1) if m else ""
-          cands = [h_dir / f"hero_{hero_code}_{target_sk}{suf}.unity3d"]
-          if suf.endswith("_add"):
-            cands.append(h_dir / f"hero_{hero_code}_{target_sk}{suf[:-4]}.unity3d")
-          elif suf:
-            cands.append(h_dir / f"hero_{hero_code}_{target_sk}{suf}_add.unity3d")
-          if "shadow" not in suf.lower():
-            cands.extend(fallback_srcs)
 
-          src_f = next((c for c in cands if c.exists()), None)
-          if src_f:
-            eng.patch_bundle_to_default(
-                src_f,
-                orig_f,
-                pack_dir / "Art/android/h" / orig_f.name,
-                target_sk,
-                gra_map,
-                used_cabs,
-            )
-            patched += 1
-
-    # 2. Patch efek skill (pertahankan akhiran _add / kualitas sesuai file asli)
     art_base = assets_root / "Art/android"
     if art_base.exists():
       sk_re = re.compile(rf"_{re.escape(target_sk)}(?=[._])", re.I)
@@ -210,12 +269,11 @@ def build_skin_pack(stage_assets_str, stage_out_str, hero_code, target_sk, zip_d
                 matched_orig,
                 pack_dir / "Art/android" / sub.name / matched_orig.name,
                 target_sk,
-                gra_map,
+                {},
                 used_cabs,
             )
             patched += 1
 
-    # 3. Hanya buat ZIP jika diminta (kosong saat direct install Root/Shizuku)
     zip_out = ""
     if zip_dst_str:
       zp = Path(zip_dst_str)

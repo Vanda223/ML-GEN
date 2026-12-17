@@ -31,6 +31,7 @@ class AccessBridge(
     private val ioDispatcher: CoroutineDispatcher
 ) {
     companion object {
+        const val MLBB_PKG_NAME = "com.mobile.legends"
         const val MLBB_PKG_ROOT = "/data/media/0/Android/data/com.mobile.legends"
         const val MLBB_ASSETS_ROOT = "$MLBB_PKG_ROOT/files/dragon2017/assets"
         const val MLBB_ASSETS_STD = "/storage/emulated/0/Android/data/com.mobile.legends/files/dragon2017/assets"
@@ -209,7 +210,6 @@ class AccessBridge(
         }
     }
 
-    // Tulis langsung ke folder assets MLBB sembari mempertahankan UID:GID, mode 0664, dan SELinux context
     suspend fun installToAssets(mode: AccessMode, src: String, dst: String): Boolean = withContext(ioDispatcher) {
         when (mode) {
             AccessMode.ROOT -> {
@@ -230,6 +230,11 @@ class AccessBridge(
             AccessMode.SHIZUKU -> ensureShizukuBound()?.copyFile(src, dst) ?: false
             AccessMode.MANUAL -> false
         }
+    }
+
+    suspend fun forceStopMlbb(mode: AccessMode): Boolean = withContext(ioDispatcher) {
+        if (mode != AccessMode.ROOT) return@withContext false
+        Shell.cmd("am force-stop $MLBB_PKG_NAME 2>/dev/null").exec().isSuccess
     }
 
     suspend fun makeTreeReadableForApp(dirPath: String) = withContext(ioDispatcher) {
